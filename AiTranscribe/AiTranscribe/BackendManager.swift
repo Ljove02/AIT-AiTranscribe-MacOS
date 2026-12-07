@@ -447,6 +447,7 @@ class BackendManager: ObservableObject {
             // Inherit system environment (including PATH needed by dependencies)
             var env = ProcessInfo.processInfo.environment
             env["AITRANSCRIBE_BACKEND_MODE"] = "pyinstaller"
+            env["AITRANSCRIBE_APP_VERSION"] = AppVersion.current
             process.environment = env
             addLog("Running bundled executable", level: .debug)
 
@@ -477,6 +478,7 @@ class BackendManager: ObservableObject {
                 env["PATH"] = "\(venvBinPath):/usr/local/bin:/usr/bin:/bin"
             }
             env["AITRANSCRIBE_BACKEND_MODE"] = "nemo_venv"
+            env["AITRANSCRIBE_APP_VERSION"] = AppVersion.current
             process.environment = env
 
             let backendDir = (backendPath as NSString).deletingLastPathComponent
@@ -505,6 +507,7 @@ class BackendManager: ObservableObject {
             // Inherit system environment (including PATH needed by lhotse/NeMo)
             var env = ProcessInfo.processInfo.environment
             env["AITRANSCRIBE_BACKEND_MODE"] = "development"
+            env["AITRANSCRIBE_APP_VERSION"] = AppVersion.current
             process.environment = env
 
             let backendDir = (backendPath as NSString).deletingLastPathComponent

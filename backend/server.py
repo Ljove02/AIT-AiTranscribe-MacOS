@@ -875,7 +875,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AiTranscribe API",
     description="Speech-to-text transcription service using NVIDIA Nemotron",
-    version="0.2.0",
+    version=os.environ.get("AITRANSCRIBE_APP_VERSION", "dev"),
     lifespan=lifespan
 )
 

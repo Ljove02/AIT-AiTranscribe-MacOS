@@ -81,7 +81,7 @@ class UpdateChecker: ObservableObject {
     private var downloadedFileURL: URL?
 
     var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        AppVersion.current
     }
 
     var isUpdateAvailable: Bool {

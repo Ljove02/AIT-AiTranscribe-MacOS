@@ -21,7 +21,13 @@ set -e  # Exit on error
 # Get the directory where this script is located (works even when called from different directory)
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$SCRIPT_DIR"
-VERSION="0.3.0"
+# Single source of truth: MARKETING_VERSION in the Xcode project (bump with ./bump_version.sh)
+PBXPROJ="$PROJECT_ROOT/AiTranscribe/AiTranscribe.xcodeproj/project.pbxproj"
+VERSION=$(grep -m1 'MARKETING_VERSION = ' "$PBXPROJ" | sed -E 's/.*MARKETING_VERSION = ([^;]+);.*/\1/')
+if [ -z "$VERSION" ] || [ "$(grep 'MARKETING_VERSION = ' "$PBXPROJ" | sort -u | wc -l | tr -d ' ')" != "1" ]; then
+    echo "Could not read a single MARKETING_VERSION from $PBXPROJ" >&2
+    exit 1
+fi
 APP_NAME="AiTranscribe"
 SKIP_BACKEND=false
 
