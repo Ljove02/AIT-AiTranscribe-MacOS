@@ -5,7 +5,7 @@
  Model download screen (OPTIONAL).
  
  Features:
- - Show 2 recommended models (Parakeet TDT v2 + Whisper)
+ - Show recommended models (Cohere Transcribe 2 Nano, Parakeet TDT v2, Whisper)
  - Display download size and RAM usage
  - Allow download or skip
  - Hint about more models in Settings
@@ -32,6 +32,9 @@ struct ModelsOnboardingView: View {
     @State private var showingNemoSetup = false
     @State private var pendingNemoModelId: String? = nil
 
+    // State for Cohere runtime setup
+    @State private var showingCohereSetup = false
+
     /// Computed property for effective NeMo availability
     /// - In development mode: trust backend's nemoAvailable (devs may have NeMo in main env)
     /// - In production mode: require user to install via UI (nemoVenvExists)
@@ -41,7 +44,7 @@ struct ModelsOnboardingView: View {
 
     // Predefined recommended models (built from backend data when available)
     private var recommendedModels: [RecommendedModel] {
-        func makeModel(id: String, fallbackDisplay: String, fallbackDescription: String, fallbackSizeGB: Double, fallbackRamGB: Double, tags: [String], requiresNemo: Bool = false) -> RecommendedModel {
+        func makeModel(id: String, fallbackDisplay: String, fallbackDescription: String, fallbackSizeGB: Double, fallbackRamGB: Double, tags: [String], requiresNemo: Bool = false, requiresCohere: Bool = false) -> RecommendedModel {
             if let info = appState.availableModels.first(where: { $0.id == id }) {
                 return RecommendedModel(
                     id: info.id,
@@ -50,7 +53,8 @@ struct ModelsOnboardingView: View {
                     downloadSizeGB: info.sizeGB,
                     ramSizeGB: info.ramGB,
                     tags: tags,
-                    requiresNemo: info.nemoRequired
+                    requiresNemo: info.nemoRequired,
+                    requiresCohere: info.requiresCohere
                 )
             } else {
                 return RecommendedModel(
@@ -60,20 +64,31 @@ struct ModelsOnboardingView: View {
                     downloadSizeGB: fallbackSizeGB,
                     ramSizeGB: fallbackRamGB,
                     tags: tags,
-                    requiresNemo: requiresNemo
+                    requiresNemo: requiresNemo,
+                    requiresCohere: requiresCohere
                 )
             }
         }
 
         return [
+            // Cohere Transcribe 2 Nano - fastest and near-top accuracy. Requires the Cohere runtime
+            makeModel(
+                id: "cohere-nano",
+                fallbackDisplay: "Cohere Transcribe 2 Nano",
+                fallbackDescription: "Fastest local model with near-top accuracy. Loads in seconds, 14 languages.",
+                fallbackSizeGB: 0.9,   // ~900 MB
+                fallbackRamGB: 1.5,    // ~1500 MB
+                tags: ["Recommended", "Fastest", "Multilingual"],
+                requiresCohere: true
+            ),
             // NVIDIA Parakeet v2 (English, fast) - Requires NeMo
             makeModel(
                 id: "parakeet-v2",
                 fallbackDisplay: "Parakeet TDT v2",
-                fallbackDescription: "Fast • English • Recommended",
+                fallbackDescription: "Fast • English",
                 fallbackSizeGB: 2.0,   // ~2000 MB
                 fallbackRamGB: 3.0,    // ~3000 MB
-                tags: ["Fast", "English", "Recommended"],
+                tags: ["Fast", "English"],
                 requiresNemo: true
             ),
             // Whisper Base (English) — whisper.cpp GGML
@@ -134,11 +149,14 @@ struct ModelsOnboardingView: View {
                         isLoading: loadingModels.contains(model.id),
                         isDownloaded: downloadedModels.contains(model.id) || isModelAlreadyDownloaded(model.id),
                         nemoAvailable: effectiveNemoAvailable,
+                        cohereAvailable: appState.cohereRuntimeInstalled,
                         backendReady: backendManager.isServerReady,
                         onDownload: {
                             if model.requiresNemo && !effectiveNemoAvailable {
                                 pendingNemoModelId = model.id
                                 showingNemoSetup = true
+                            } else if model.requiresCohere && !appState.cohereRuntimeInstalled {
+                                showingCohereSetup = true
                             } else {
                                 Task {
                                     await downloadModel(model.id)
@@ -146,8 +164,12 @@ struct ModelsOnboardingView: View {
                             }
                         },
                         onInstallNemo: {
-                            pendingNemoModelId = model.id
-                            showingNemoSetup = true
+                            if model.requiresCohere {
+                                showingCohereSetup = true
+                            } else {
+                                pendingNemoModelId = model.id
+                                showingNemoSetup = true
+                            }
                         }
                     )
                 }
@@ -219,6 +241,20 @@ struct ModelsOnboardingView: View {
             )
             .environmentObject(appState)
             .environmentObject(backendManager)
+        }
+        .sheet(isPresented: $showingCohereSetup) {
+            CohereSetupView(
+                setupManager: appState.cohereSetupManager,
+                onComplete: {
+                    // Runtime installed; the user clicks the model again to download it
+                    appState.refreshCohereRuntimeState()
+                    Task {
+                        await appState.fetchAvailableModels()
+                        checkAlreadyDownloadedModels()
+                    }
+                }
+            )
+            .environmentObject(appState)
         }
     }
 
@@ -302,8 +338,9 @@ struct RecommendedModel: Identifiable {
     let ramSizeGB: Double
     let tags: [String]
     let requiresNemo: Bool
+    let requiresCohere: Bool
 
-    init(id: String, displayName: String, description: String, downloadSizeGB: Double, ramSizeGB: Double, tags: [String], requiresNemo: Bool = false) {
+    init(id: String, displayName: String, description: String, downloadSizeGB: Double, ramSizeGB: Double, tags: [String], requiresNemo: Bool = false, requiresCohere: Bool = false) {
         self.id = id
         self.displayName = displayName
         self.description = description
@@ -311,6 +348,7 @@ struct RecommendedModel: Identifiable {
         self.ramSizeGB = ramSizeGB
         self.tags = tags
         self.requiresNemo = requiresNemo
+        self.requiresCohere = requiresCohere
     }
 }
 
@@ -351,16 +389,21 @@ struct OnboardingModelCard: View {
     let isLoading: Bool
     let isDownloaded: Bool
     let nemoAvailable: Bool
+    let cohereAvailable: Bool
     let backendReady: Bool
     let onDownload: () -> Void
     let onInstallNemo: () -> Void
 
+    /// Name of the runtime this model still needs, if any ("NeMo" / "Cohere runtime")
+    private var missingRuntime: String? {
+        if model.requiresNemo && !nemoAvailable { return "NeMo" }
+        if model.requiresCohere && !cohereAvailable { return "Cohere runtime" }
+        return nil
+    }
+
     /// Whether this model can be used (has required dependencies)
     private var canUseModel: Bool {
-        if model.requiresNemo {
-            return nemoAvailable
-        }
-        return true
+        missingRuntime == nil
     }
 
     var body: some View {
@@ -393,8 +436,8 @@ struct OnboardingModelCard: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        if model.requiresNemo && !nemoAvailable {
-                            Label("Requires NeMo framework before download", systemImage: "cpu")
+                        if let runtime = missingRuntime {
+                            Label("Requires the \(runtime) before download", systemImage: model.requiresCohere ? "shippingbox" : "cpu")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.orange)
                         }
@@ -453,8 +496,8 @@ struct OnboardingModelCard: View {
             return "Model ready to use"
         } else if isDownloading {
             return "Downloading..."
-        } else if model.requiresNemo && !nemoAvailable {
-            return "Click to install NeMo and download this model"
+        } else if let runtime = missingRuntime {
+            return "Click to install the \(runtime), then download this model"
         } else {
             return "Click to download this model"
         }
@@ -465,7 +508,7 @@ struct OnboardingModelCard: View {
             return .green
         } else if isDownloading || isLoading {
             return .accentColor
-        } else if model.requiresNemo && !nemoAvailable {
+        } else if missingRuntime != nil {
             return .orange
         } else {
             return .gray
@@ -475,8 +518,8 @@ struct OnboardingModelCard: View {
     private var statusIcon: String {
         if isDownloaded {
             return "checkmark"
-        } else if model.requiresNemo && !nemoAvailable {
-            return "cpu"
+        } else if missingRuntime != nil {
+            return model.requiresCohere ? "shippingbox" : "cpu"
         } else if isDownloading || isLoading {
             return "arrow.triangle.2.circlepath"
         } else {
@@ -498,8 +541,8 @@ struct OnboardingModelCard: View {
             return "Loading"
         } else if isDownloading {
             return "Downloading"
-        } else if model.requiresNemo && !nemoAvailable {
-            return "Install NeMo"
+        } else if missingRuntime != nil {
+            return model.requiresCohere ? "Install Runtime" : "Install NeMo"
         } else {
             return "Download"
         }

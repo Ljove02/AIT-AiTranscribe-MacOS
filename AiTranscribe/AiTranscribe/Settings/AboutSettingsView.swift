@@ -360,6 +360,7 @@ struct AboutView: View {
             let modelPrefixes = [
                 "models--nvidia--parakeet",
                 "models--nvidia--nemotron",
+                "models--CohereLabs--cohere-transcribe",
                 "models--Systran--faster-whisper",
                 "models--deepdml--faster-whisper"
             ]

@@ -1,0 +1,14 @@
+# Cohere Transcribe runtime dependencies for AiTranscribe
+# Installed into ~/Library/Application Support/AiTranscribe/cohere-venv
+#
+# Cohere Transcribe 2 lives on transformers main (not in a release yet), so we pin
+# the exact commit we validated. It is installed from GitHub's source archive, so
+# users don't need git. Bump the commit (and re-test) when a release ships it.
+
+torch==2.15.0
+transformers @ https://github.com/huggingface/transformers/archive/4d3c8dcf9064055d92f5ff36b6b5e25706cb79c0.zip
+accelerate==1.16.0
+huggingface_hub==2.6.0
+soundfile==0.14.0
+scipy==1.18.1
+numpy==2.5.5

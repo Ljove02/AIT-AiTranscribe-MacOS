@@ -926,7 +926,7 @@ struct ModelInfoResponse: Codable, Identifiable {
     let name: String
     let displayName: String
     let author: String
-    let type: String           // "nemo" or "whisper"
+    let type: String           // "nemo", "whisper" or "cohere"
     let languages: [String]
     let languageNames: [String]
     let description: String
@@ -939,6 +939,7 @@ struct ModelInfoResponse: Codable, Identifiable {
     let modelUrl: String?      // URL to model page (HuggingFace/GitHub)
     let path: String?          // Path to model file
     let nemoRequired: Bool     // Does this model require NeMo?
+    let cohereRequired: Bool?  // Does this model run in the Cohere runtime? (nil on older backends)
 
     enum CodingKeys: String, CodingKey {
         case id, name, languages, description, multilingual, author, type, downloaded, path
@@ -950,11 +951,17 @@ struct ModelInfoResponse: Codable, Identifiable {
         case downloadUrl = "download_url"
         case modelUrl = "model_url"
         case nemoRequired = "nemo_required"
+        case cohereRequired = "cohere_required"
     }
 
-    /// Models that support batch/session transcription (all Whisper + batch-capable NeMo)
+    /// True for Cohere Transcribe models, which need the Cohere runtime (cohere-venv)
+    var requiresCohere: Bool {
+        cohereRequired ?? (type == "cohere")
+    }
+
+    /// Models that support batch/session transcription (Whisper, Cohere + batch-capable NeMo)
     var sessionCompatible: Bool {
-        type == "whisper" || ["parakeet-v2", "parakeet-v3"].contains(id)
+        type == "whisper" || type == "cohere" || ["parakeet-v2", "parakeet-v3"].contains(id)
     }
 
     /// Size in GB for display
