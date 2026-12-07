@@ -615,6 +615,20 @@ struct SessionDetailView: View {
         return max(6, min(rounded, 30))
     }
 
+    /// Short guidance under the local model picker for models with a notable trade-off
+    private func localModelHint(for modelId: String) -> String? {
+        switch modelId {
+        case "cohere-2b":
+            return "Most accurate local model. Runs on the Apple Silicon GPU, 14 languages."
+        case "cohere-nano":
+            return "Fastest local model with near-top accuracy, 14 languages."
+        case "whisper-large-v3":
+            return "Slowest local model, but supports 99+ languages."
+        default:
+            return nil
+        }
+    }
+
     private func normalizePublicBatchTarget() {
         guard publicSessionTargetBatchCount > 0 else { return }
         let normalized = normalizedManualPublicBatchTarget
@@ -680,12 +694,12 @@ struct SessionDetailView: View {
                             detailLocalTranscriptionModelMenu
                         }
 
-                        if selectedModelId == "whisper-large-v3" {
+                        if let hint = localModelHint(for: selectedModelId) {
                             HStack(spacing: 4) {
                                 Image(systemName: "info.circle")
                                     .font(.system(size: 9))
                                     .foregroundStyle(.orange)
-                                Text("Slower but supports 99+ languages with highest accuracy.")
+                                Text(hint)
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }

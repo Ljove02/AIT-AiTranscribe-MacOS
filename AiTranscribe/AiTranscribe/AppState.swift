@@ -212,6 +212,12 @@ class AppState: ObservableObject {
     /// Summary runtime installer
     let summarySetupManager = SummarySetupManager()
 
+    /// Cohere Transcribe runtime installer (cohere-venv)
+    let cohereSetupManager = CohereSetupManager()
+
+    /// Whether the Cohere runtime (cohere-venv) exists on disk
+    @Published var cohereRuntimeInstalled: Bool = false
+
     /// Whether the summary runtime exists on disk
     @Published var summaryRuntimeInstalled: Bool = false
 
@@ -341,6 +347,7 @@ class AppState: ObservableObject {
 
         nemoVenvExists = nemoSetupManager.checkNemoVenvExists()
         summaryRuntimeInstalled = summarySetupManager.checkSummaryVenvExists()
+        cohereRuntimeInstalled = cohereSetupManager.checkCohereVenvExists()
         summaryPresetDefinitions = SummaryPresetLibrary.load()
 
         // Note: checkServerStatus() is now called from AiTranscribeApp
@@ -1645,6 +1652,16 @@ class AppState: ObservableObject {
     private func prepareBackendForModelLoad(_ modelId: String) async throws {
         guard let backendManager else { return }
 
+        // Cohere models run in their own worker process (cohere-venv), which either
+        // backend mode can start, so there is never a reason to switch backends.
+        if modelRequiresCohere(modelId) {
+            guard refreshCohereRuntimeState() else {
+                throw modelLoadError("Cohere runtime is not installed")
+            }
+            try await ensureBackendReady(backendManager, modeName: backendManager.currentBackendMode.displayName)
+            return
+        }
+
         if modelRequiresNemo(modelId) {
             if backendManager.currentBackendMode == .nemoVenv {
                 try await ensureBackendReady(backendManager, modeName: "NeMo")
@@ -1699,6 +1716,27 @@ class AppState: ObservableObject {
         }
 
         return modelId.lowercased().contains("parakeet") || modelId.lowercased().contains("nemotron")
+    }
+
+    private func modelRequiresCohere(_ modelId: String) -> Bool {
+        if let model = availableModels.first(where: { $0.id == modelId }) {
+            return model.requiresCohere
+        }
+        return modelId.lowercased().hasPrefix("cohere")
+    }
+
+    /// True while a Cohere model is loaded (its worker uses the runtime)
+    var loadedModelRequiresCohere: Bool {
+        guard let loadedModelId else { return false }
+        return modelRequiresCohere(loadedModelId)
+    }
+
+    /// Re-check the Cohere runtime on disk (no backend call)
+    @discardableResult
+    func refreshCohereRuntimeState() -> Bool {
+        let exists = cohereSetupManager.checkCohereVenvExists()
+        cohereRuntimeInstalled = exists
+        return exists
     }
 
     private func modelLoadError(_ message: String) -> NSError {
@@ -1826,6 +1864,9 @@ class AppState: ObservableObject {
     func canLoadModel(_ model: ModelInfoResponse) -> Bool {
         if model.nemoRequired {
             return nemoAvailable
+        }
+        if model.requiresCohere {
+            return cohereRuntimeInstalled
         }
         return true
     }

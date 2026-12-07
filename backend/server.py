@@ -89,7 +89,9 @@ from model_manager import (
     delete_model,
     check_nemo_available,
     is_nemo_model,
+    is_cohere_model,
 )
+import cohere_manager
 from summary_manager import (
     SUMMARY_MODELS,
     get_all_models_info as get_all_summary_models_info,
@@ -189,6 +191,7 @@ class ModelInfo(BaseModel):
     model_url: Optional[str] = None  # URL to model page (HuggingFace/GitHub)
     path: Optional[str]            # Path to model file (if downloaded)
     nemo_required: bool            # Does this model require NeMo to be installed?
+    cohere_required: bool = False  # Does this model run in the Cohere runtime (cohere-venv)?
     session_compatible: bool       # Can this model do batch/session transcription?
     can_use: bool = True           # Can this model be used? (False if NeMo required but not available)
 
@@ -291,7 +294,10 @@ class RecordingStatus(BaseModel):
 
 # Whisper model path (whisper.cpp GGML file — no in-memory model, loaded per-invocation by whisper-cli)
 whisper_model_path = None
-current_model_type = None  # "nemo" or "whisper"
+current_model_type = None  # "nemo", "whisper" or "cohere"
+
+# Cohere Transcribe runs in a separate cohere-venv worker process (see cohere_manager)
+cohere_worker: Optional["cohere_manager.CohereWorker"] = None
 
 # Path to whisper-cli binary
 import subprocess as _subprocess
@@ -367,6 +373,10 @@ def load_asr_model(model_id: str = DEFAULT_MODEL):
         # Load Whisper model
         _load_whisper_model(model_id, model_config)
 
+    elif model_type == ModelType.COHERE:
+        # Start the Cohere worker (separate runtime, keeps the model in memory)
+        _load_cohere_model(model_id, model_config)
+
     else:
         raise ValueError(f"Unknown model type: {model_type}")
 
@@ -437,6 +447,23 @@ def _load_whisper_model(model_id: str, model_config: dict):
     print(f"========================================")
 
 
+def _load_cohere_model(model_id: str, model_config: dict):
+    """Start a cohere_worker.py process in the Cohere runtime and wait until it is ready."""
+    global cohere_worker, model_device
+
+    worker = cohere_manager.CohereWorker(model_config["name"])
+    worker.start()  # raises FileNotFoundError / RuntimeError with a readable message
+    cohere_worker = worker
+    model_device = worker.device or "mps"
+    print("")
+    print("========================================")
+    print("  COHERE ENGINE: transformers (cohere-venv worker)")
+    print(f"  Model: {model_config['name']}")
+    print(f"  Device: {model_device}, load {worker.load_seconds}s")
+    print(f"  Mode: {cohere_manager.DEFAULT_TRANSCRIPT_MODE}, language: {cohere_manager.DEFAULT_LANGUAGE}")
+    print("========================================")
+
+
 def unload_asr_model():
     """
     Unload the model to free memory.
@@ -444,7 +471,15 @@ def unload_asr_model():
     Python has garbage collection, but explicitly deleting
     and clearing CUDA/MPS cache ensures memory is freed.
     """
-    global asr_model, whisper_model_path, model_device, current_model_id, current_model_type
+    global asr_model, whisper_model_path, model_device, current_model_id, current_model_type, cohere_worker
+
+    # Cohere: stop the worker process (frees all of its memory at once)
+    if cohere_worker is not None:
+        try:
+            cohere_worker.stop()
+        except Exception as e:
+            print(f"Warning: Could not stop Cohere worker cleanly: {e}")
+        cohere_worker = None
 
     # Import gc early for multiple collection passes
     import gc
@@ -521,6 +556,8 @@ def transcribe_audio(audio_path: str) -> tuple[str, float]:
         return _transcribe_nemo(audio_path)
     elif current_model_type == "whisper":
         return _transcribe_whisper(audio_path)
+    elif current_model_type == "cohere":
+        return _transcribe_cohere(audio_path)
     else:
         raise RuntimeError("No model loaded")
 
@@ -710,6 +747,15 @@ def _transcribe_nemo(audio_path: str) -> tuple[str, float]:
         raise
 
 
+def _transcribe_cohere(audio_path: str) -> tuple[str, float]:
+    """Transcribe through the Cohere worker process."""
+    if cohere_worker is None:
+        raise RuntimeError("Cohere model not loaded")
+    text, processing_time = cohere_worker.transcribe(audio_path)
+    print(f"[cohere] Done in {processing_time:.2f}s — {len(text.split()) if text else 0} words")
+    return text, processing_time
+
+
 def _transcribe_whisper(audio_path: str) -> tuple[str, float]:
     """Transcribe using whisper.cpp via subprocess (Metal GPU accelerated)."""
     global whisper_model_path
@@ -784,7 +830,7 @@ def _transcribe_whisper_with_progress(audio_path: str, audio_duration: float) ->
 
 def is_model_loaded() -> bool:
     """Check if any model is currently loaded."""
-    return asr_model is not None or whisper_model_path is not None
+    return asr_model is not None or whisper_model_path is not None or cohere_worker is not None
 
 
 # ============================================================================
@@ -829,7 +875,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AiTranscribe API",
     description="Speech-to-text transcription service using NVIDIA Nemotron",
-    version="0.2.0",
+    version=os.environ.get("AITRANSCRIBE_APP_VERSION", "dev"),
     lifespan=lifespan
 )
 
@@ -908,6 +954,7 @@ async def list_models() -> list[ModelInfo]:
     """
     models_info = get_all_models_info()
     nemo_available = get_nemo_available()
+    cohere_available = cohere_manager.is_runtime_installed()
 
     # DEBUG: Log all models and their downloaded status
     print("=" * 60)
@@ -920,8 +967,9 @@ async def list_models() -> list[ModelInfo]:
     result = []
     for info in models_info:
         requires_nemo = is_nemo_model(info["id"])
-        # Model can be used if it doesn't require NeMo, OR if NeMo is available
-        can_use = not requires_nemo or nemo_available
+        requires_cohere = is_cohere_model(info["id"])
+        # Model can be used if its runtime (NeMo / Cohere) is available, or it needs none
+        can_use = (not requires_nemo or nemo_available) and (not requires_cohere or cohere_available)
 
         result.append(ModelInfo(
             id=info["id"],
@@ -941,11 +989,26 @@ async def list_models() -> list[ModelInfo]:
             model_url=info.get("model_url"),
             path=info.get("path"),
             nemo_required=requires_nemo,
+            cohere_required=requires_cohere,
             session_compatible=info["type"] != "nemo" or info["id"] in ("parakeet-v2", "parakeet-v3"),
             can_use=can_use,
         ))
 
     return result
+
+
+class CohereRuntimeResponse(BaseModel):
+    installed: bool
+    ready: bool
+    venv_path: str
+    python_path: Optional[str]
+    worker_path: Optional[str]
+
+
+@app.get("/cohere/runtime/status", response_model=CohereRuntimeResponse)
+async def get_cohere_runtime() -> CohereRuntimeResponse:
+    """Is the Cohere runtime (cohere-venv) installed? The Swift app installs it."""
+    return CohereRuntimeResponse(**cohere_manager.get_runtime_status())
 
 
 @app.get("/summary/runtime/status", response_model=SummaryRuntimeResponse)
@@ -1394,6 +1457,7 @@ async def get_model(model_id: str) -> ModelInfo:
         model_url=info.get("model_url"),
         path=info.get("path"),
         nemo_required=is_nemo_model(model_id),
+        cohere_required=is_cohere_model(model_id),
         session_compatible=info["type"] != "nemo" or model_id in ("parakeet-v2", "parakeet-v3"),
     )
 
@@ -1576,9 +1640,10 @@ async def transcribe_stream(file: UploadFile = File(...)):
                 elapsed = time.time() - start_time
                 prog = _get_progress()
 
-                # For NeMo, estimate progress based on typical realtime factor (~3.5x)
-                if current_model_type == "nemo":
-                    estimated_total = audio_duration / 3.5
+                # For NeMo / Cohere, estimate progress from a typical realtime factor
+                if current_model_type in ("nemo", "cohere"):
+                    typical_rtf = 15.0 if current_model_type == "cohere" else 3.5
+                    estimated_total = audio_duration / typical_rtf
                     progress = min(elapsed / estimated_total, 0.95) if estimated_total > 0 else 0.0
                     prog = {"progress": progress, "estimated": True}
 

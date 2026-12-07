@@ -38,6 +38,9 @@ struct ModelsSettingsView: View {
     /// Show Summary runtime setup sheet
     @State private var showingSummarySetup = false
 
+    /// Show Cohere runtime setup sheet
+    @State private var showingCohereSetup = false
+
     /// Whether we're still checking NeMo status
     @State private var isCheckingNemoStatus = true
 
@@ -117,6 +120,10 @@ struct ModelsSettingsView: View {
     }
 
     /// Group filtered models by category
+    private var cohereModels: [ModelInfoResponse] {
+        filteredModels.filter { $0.requiresCohere }
+    }
+
     private var streamingModels: [ModelInfoResponse] {
         filteredModels.filter { $0.streamingNative }
     }
@@ -158,7 +165,7 @@ struct ModelsSettingsView: View {
     }
 
     private func isRecommended(_ model: ModelInfoResponse) -> Bool {
-        ["parakeet-tdt-v2", "parakeet-v2", "whisper-large-v3-turbo", "large-v3-turbo", "nemotron-streaming"].contains(model.id)
+        ["cohere-nano", "cohere-2b", "parakeet-tdt-v2", "parakeet-v2", "whisper-large-v3-turbo", "large-v3-turbo", "nemotron-streaming"].contains(model.id)
     }
 
     // MARK: - Body
@@ -267,6 +274,16 @@ struct ModelsSettingsView: View {
             SummarySetupView(setupManager: appState.summarySetupManager)
                 .environmentObject(appState)
         }
+        .sheet(isPresented: $showingCohereSetup) {
+            CohereSetupView(
+                setupManager: appState.cohereSetupManager,
+                onComplete: {
+                    appState.refreshCohereRuntimeState()
+                    Task { await appState.fetchAvailableModels() }
+                }
+            )
+            .environmentObject(appState)
+        }
         .sheet(isPresented: $showingAddAPIModel) {
             AddAPIModelSheet { model in
                 apiModels = APITranscriptionModelStore.upsert(model)
@@ -370,6 +387,19 @@ struct ModelsSettingsView: View {
         } else {
             // Model grid sections
             VStack(spacing: 16) {
+                if !cohereModels.isEmpty {
+                    ModelSectionView(
+                        title: "Cohere Transcribe",
+                        icon: "sparkles",
+                        tint: .pink,
+                        columns: 2
+                    ) {
+                        ForEach(cohereModels) { model in
+                            compactModelCard(model)
+                        }
+                    }
+                }
+
                 if !streamingModels.isEmpty {
                     ModelSectionView(
                         title: "Real-Time Streaming",
@@ -647,6 +677,7 @@ struct ModelsSettingsView: View {
             isDownloading: appState.downloadingModelId == model.id,
             nemoAvailable: effectiveNemoAvailable,
             isCheckingNemoStatus: isCheckingNemoStatus,
+            cohereAvailable: appState.cohereRuntimeInstalled,
             realTimeStreaming: $realTimeStreaming,
             onLoad: {
                 selectedTranscriptionProviderId = TranscriptionProviderDescriptor.localBackend.id
@@ -661,7 +692,8 @@ struct ModelsSettingsView: View {
                     appState.checkAccessibilityPermissionsIfNeeded()
                 }
             },
-            onInstallNemo: { showingNemoSetup = true }
+            onInstallNemo: { showingNemoSetup = true },
+            onInstallCohere: { showingCohereSetup = true }
         )
     }
 
@@ -1999,6 +2031,7 @@ struct CompactModelCardView: View {
     let isDownloading: Bool
     let nemoAvailable: Bool
     let isCheckingNemoStatus: Bool
+    let cohereAvailable: Bool
     @Binding var realTimeStreaming: Bool
     let onLoad: () async -> Void
     let onUnload: () async -> Void
@@ -2006,6 +2039,7 @@ struct CompactModelCardView: View {
     let onDelete: () async -> Void
     let onStreamingChanged: (Bool) -> Void
     let onInstallNemo: () -> Void
+    let onInstallCohere: () -> Void
 
     @State private var isHovered = false
     @State private var showingDeleteConfirmation = false
@@ -2015,6 +2049,9 @@ struct CompactModelCardView: View {
         if model.nemoRequired {
             return isCheckingNemoStatus || nemoAvailable
         }
+        if model.requiresCohere {
+            return cohereAvailable
+        }
         return true
     }
 
@@ -2022,21 +2059,32 @@ struct CompactModelCardView: View {
         model.nemoRequired && !nemoAvailable && !isCheckingNemoStatus
     }
 
+    private var showCohereRequired: Bool {
+        model.requiresCohere && !cohereAvailable
+    }
+
     private func formatSize(_ mb: Int) -> String {
         if mb >= 1024 { return String(format: "%.1f GB", Double(mb) / 1024.0) }
         return "\(mb) MB"
     }
 
+    /// Relative speed / accuracy, from our local benchmark on Apple Silicon
+    /// (tools/asr-bench, Dec 2026): Cohere 2B 1.6% WER, Cohere Nano 3.1%,
+    /// Parakeet v2 6.1%, Parakeet v3 6.8%, Whisper Large v3 11.1%.
+    /// Speed: Cohere Nano ~58x realtime, Parakeet ~33x, Cohere 2B ~19x,
+    /// Whisper Large v3 ~6x (whisper-cli reloads the model on every call).
     private func getPerformanceMetrics() -> (speed: Double, accuracy: Double) {
         switch model.id {
-        case "parakeet-tdt-v2", "parakeet-v2": return (0.95, 0.85)
-        case "parakeet-tdt-v3", "parakeet-v3": return (0.85, 0.85)
-        case "nemotron-streaming": return (1.00, 0.70)
-        case "whisper-base-en", "base.en": return (1.00, 0.60)
-        case "whisper-small-en", "small.en": return (0.92, 0.65)
-        case "whisper-large-v3-turbo", "large-v3-turbo": return (0.85, 0.90)
-        case "whisper-large-v3", "large-v3": return (0.80, 0.98)
-        default: return (0.70, 0.75)
+        case "cohere-nano": return (1.00, 0.95)
+        case "cohere-2b": return (0.72, 1.00)
+        case "parakeet-tdt-v2", "parakeet-v2": return (0.88, 0.82)
+        case "parakeet-tdt-v3", "parakeet-v3": return (0.86, 0.80)
+        case "nemotron-streaming": return (0.94, 0.66)
+        case "whisper-base-en", "base.en": return (0.66, 0.45)
+        case "whisper-small-en", "small.en": return (0.50, 0.55)
+        case "whisper-large-v3-turbo", "large-v3-turbo": return (0.36, 0.72)
+        case "whisper-large-v3", "large-v3": return (0.18, 0.74)
+        default: return (0.50, 0.60)
         }
     }
 
@@ -2064,11 +2112,18 @@ struct CompactModelCardView: View {
                     statusDot(color: .blue, label: "Ready")
                 } else if showNemoRequired {
                     statusDot(color: .orange, label: "NeMo")
+                } else if showCohereRequired {
+                    statusDot(color: .pink, label: "Runtime")
                 }
             }
 
             // Badges row
             HStack(spacing: 4) {
+                if model.id == "cohere-2b" {
+                    badge("Most Accurate", color: .pink)
+                } else if model.id == "cohere-nano" {
+                    badge("Fastest", color: .pink)
+                }
                 if model.streamingNative {
                     badge("Real-Time", color: .orange)
                 }
@@ -2108,6 +2163,10 @@ struct CompactModelCardView: View {
                 if showNemoRequired {
                     actionButton(label: "Install NeMo", icon: "cpu", style: .prominent, tint: .orange) {
                         onInstallNemo()
+                    }
+                } else if showCohereRequired {
+                    actionButton(label: "Install Runtime", icon: "shippingbox", style: .prominent, tint: .pink) {
+                        onInstallCohere()
                     }
                 } else if !model.downloaded {
                     actionButton(label: "Download", icon: "arrow.down.circle", style: .prominent) {

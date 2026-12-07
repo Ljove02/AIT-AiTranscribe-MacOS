@@ -21,7 +21,13 @@ set -e  # Exit on error
 # Get the directory where this script is located (works even when called from different directory)
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 PROJECT_ROOT="$SCRIPT_DIR"
-VERSION="0.3.0"
+# Single source of truth: MARKETING_VERSION in the Xcode project (bump with ./bump_version.sh)
+PBXPROJ="$PROJECT_ROOT/AiTranscribe/AiTranscribe.xcodeproj/project.pbxproj"
+VERSION=$(grep -m1 'MARKETING_VERSION = ' "$PBXPROJ" | sed -E 's/.*MARKETING_VERSION = ([^;]+);.*/\1/')
+if [ -z "$VERSION" ] || [ "$(grep 'MARKETING_VERSION = ' "$PBXPROJ" | sort -u | wc -l | tr -d ' ')" != "1" ]; then
+    echo "Could not read a single MARKETING_VERSION from $PBXPROJ" >&2
+    exit 1
+fi
 APP_NAME="AiTranscribe"
 SKIP_BACKEND=false
 
@@ -60,6 +66,7 @@ sync_backend_support_files() {
     local summary_script="backend/setup_summary_venv.py"
     local summary_reqs="backend/requirements-summary.txt"
     local summary_worker="backend/summary_worker.py"
+    local cohere_files="backend/setup_cohere_venv.py backend/requirements-cohere.txt backend/cohere_worker.py"
 
     if [ ! -d "$resources_dir" ]; then
         print_error "Resources directory not found at $resources_dir"
@@ -101,7 +108,16 @@ sync_backend_support_files() {
         print_warning "Summary worker not found at $summary_worker"
     fi
 
-    for pyfile in server.py model_manager.py recorder.py batch_transcriber.py summary_manager.py; do
+    for cohere_file in $cohere_files; do
+        if [ -f "$cohere_file" ]; then
+            cp "$cohere_file" "$resources_dir/"
+            print_success "Copied $(basename "$cohere_file") to Resources"
+        else
+            print_warning "Cohere runtime file not found at $cohere_file"
+        fi
+    done
+
+    for pyfile in server.py model_manager.py recorder.py batch_transcriber.py summary_manager.py cohere_manager.py; do
         if [ -f "backend/$pyfile" ]; then
             cp "backend/$pyfile" "$resources_dir/"
             print_success "Copied $pyfile to Resources"
@@ -303,6 +319,15 @@ if [ -f "$BUNDLED_SUMMARY_WORKER" ]; then
 else
     print_warning "Summary worker NOT found in app bundle!"
 fi
+
+# Verify Cohere runtime files are in bundle
+for cohere_file in setup_cohere_venv.py requirements-cohere.txt cohere_worker.py cohere_manager.py; do
+    if [ -f "dist/${APP_NAME}.app/Contents/Resources/$cohere_file" ]; then
+        print_success "$cohere_file is bundled in app"
+    else
+        print_warning "$cohere_file NOT found in app bundle!"
+    fi
+done
 
 # Verify whisper-cli is in bundle
 BUNDLED_WHISPER="dist/${APP_NAME}.app/Contents/Resources/whisper-cli"

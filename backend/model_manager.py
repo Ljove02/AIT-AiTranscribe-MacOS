@@ -5,6 +5,7 @@ Model Manager
 Centralized management for all ASR models including:
 - Parakeet (NVIDIA NeMo) - uses HuggingFace cache
 - Whisper (whisper.cpp) - uses custom storage directory
+- Cohere Transcribe 2 (transformers) - uses HuggingFace cache, runs in cohere-venv
 
 This module handles:
 - Model registry with metadata
@@ -34,6 +35,7 @@ class ModelType(str, Enum):
     """Types of models we support."""
     NEMO = "nemo"       # NVIDIA NeMo (Parakeet)
     WHISPER = "whisper" # whisper.cpp (ggml format)
+    COHERE = "cohere"   # Cohere Transcribe 2 (transformers, separate cohere-venv worker)
 
 
 # Storage directory for our models
@@ -222,6 +224,49 @@ AVAILABLE_MODELS = {
         "filename": "ggml-large-v3.bin",
         "sha256": None,
     },
+
+    # -------------------------------------------------------------------------
+    # Cohere Transcribe 2 (transformers) - runs in the Cohere runtime (cohere-venv)
+    # on the Apple Silicon GPU. Most accurate local models in our benchmarks.
+    # -------------------------------------------------------------------------
+    "cohere-2b": {
+        "type": ModelType.COHERE,
+        "name": "CohereLabs/cohere-transcribe-2.0",
+        "display_name": "Cohere Transcribe 2",
+        "author": "Cohere",
+        "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+        "language_names": ["Arabic", "German", "Greek", "English", "Spanish", "French",
+                           "Italian", "Japanese", "Korean", "Dutch", "Polish",
+                           "Portuguese", "Vietnamese", "Chinese"],
+        "description": "Most accurate local model. 2B parameters on the Apple Silicon GPU, 14 languages.",
+        "multilingual": True,
+        "size_mb": 4100,
+        "ram_mb": 5000,
+        "streaming_native": False,
+        "download_url": None,
+        "model_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+        "filename": None,
+        "sha256": None,
+    },
+    "cohere-nano": {
+        "type": ModelType.COHERE,
+        "name": "CohereLabs/cohere-transcribe-2.0-nano",
+        "display_name": "Cohere Transcribe 2 Nano",
+        "author": "Cohere",
+        "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+        "language_names": ["Arabic", "German", "Greek", "English", "Spanish", "French",
+                           "Italian", "Japanese", "Korean", "Dutch", "Polish",
+                           "Portuguese", "Vietnamese", "Chinese"],
+        "description": "Fastest local model with near-top accuracy. Loads in seconds, 14 languages.",
+        "multilingual": True,
+        "size_mb": 900,
+        "ram_mb": 1500,
+        "streaming_native": False,
+        "download_url": None,
+        "model_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+        "filename": None,
+        "sha256": None,
+    },
 }
 
 
@@ -265,6 +310,14 @@ def check_model_downloaded(model_id: str) -> ModelStatus:
         downloaded = model_path.exists()
         path = str(model_path) if downloaded else None
         size_on_disk = int(model_path.stat().st_size / (1024 * 1024)) if downloaded else None
+
+    elif model_type == ModelType.COHERE:
+        # Cohere models live in the HuggingFace cache; require every file the worker needs
+        import cohere_manager
+        snapshot = cohere_manager.get_downloaded_snapshot(config["name"])
+        downloaded = snapshot is not None
+        path = str(snapshot) if downloaded else None
+        size_on_disk = cohere_manager.get_repo_size_mb(config["name"]) if downloaded else None
 
     else:
         downloaded = False
@@ -396,6 +449,11 @@ def download_model(model_id: str) -> Generator[dict, None, None]:
     elif model_type == ModelType.WHISPER:
         # Whisper models - direct download with progress
         yield from download_whisper_model(model_id, config)
+
+    elif model_type == ModelType.COHERE:
+        # Cohere models - downloaded by the Cohere runtime's Python into the HF cache
+        import cohere_manager
+        yield from cohere_manager.download_repo(config["name"], config["size_mb"])
 
 
 def download_nemo_model(model_id: str, config: dict) -> Generator[dict, None, None]:
@@ -560,7 +618,7 @@ def delete_model(model_id: str) -> bool:
     """
     Delete a downloaded model.
 
-    NeMo models: delete from HuggingFace cache
+    NeMo and Cohere models: delete from HuggingFace cache
     Whisper models: delete GGML .bin file from whisper directory
 
     Returns True if model was deleted, False if not found.
@@ -590,7 +648,7 @@ def delete_model(model_id: str) -> bool:
             print(f"Whisper model not found at {model_path}")
             return False
 
-    # NeMo models — HuggingFace cache
+    # NeMo and Cohere models — HuggingFace cache
     model_name = config["name"]
     cache_folder_name = f"models--{model_name.replace('/', '--')}"
     hf_cache_path = Path.home() / ".cache" / "huggingface" / "hub" / cache_folder_name
@@ -634,18 +692,18 @@ def get_storage_info() -> dict:
     total_size_mb = 0
     model_count = 0
 
-    # Count NeMo models from HuggingFace cache
+    # Count NeMo and Cohere models from HuggingFace cache
     try:
         from huggingface_hub import scan_cache_dir
         cache_info = scan_cache_dir()
 
-        our_nemo_names = set()
+        our_hf_names = set()
         for model_id, config in AVAILABLE_MODELS.items():
-            if config["type"] == ModelType.NEMO:
-                our_nemo_names.add(config["name"])
+            if config["type"] in (ModelType.NEMO, ModelType.COHERE):
+                our_hf_names.add(config["name"])
 
         for repo in cache_info.repos:
-            if repo.repo_id in our_nemo_names:
+            if repo.repo_id in our_hf_names:
                 total_size_mb += int(repo.size_on_disk / (1024 * 1024))
                 model_count += 1
     except Exception:
@@ -771,3 +829,10 @@ def is_nemo_model(model_id: str) -> bool:
     if model_id not in AVAILABLE_MODELS:
         return False
     return AVAILABLE_MODELS[model_id]["type"] == ModelType.NEMO
+
+
+def is_cohere_model(model_id: str) -> bool:
+    """Check if a model runs in the Cohere runtime (cohere-venv)."""
+    if model_id not in AVAILABLE_MODELS:
+        return False
+    return AVAILABLE_MODELS[model_id]["type"] == ModelType.COHERE

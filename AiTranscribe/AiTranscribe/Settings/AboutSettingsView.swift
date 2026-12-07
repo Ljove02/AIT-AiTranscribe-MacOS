@@ -14,7 +14,7 @@ struct AboutView: View {
     @State private var iconHovered = false
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.3.0"
+        AppVersion.current
     }
 
     init(hasAnimated: Bool, onAnimated: @escaping () -> Void) {
@@ -360,6 +360,7 @@ struct AboutView: View {
             let modelPrefixes = [
                 "models--nvidia--parakeet",
                 "models--nvidia--nemotron",
+                "models--CohereLabs--cohere-transcribe",
                 "models--Systran--faster-whisper",
                 "models--deepdml--faster-whisper"
             ]

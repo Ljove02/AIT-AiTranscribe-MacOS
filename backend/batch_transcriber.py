@@ -89,6 +89,8 @@ MODEL_RAM_MB = {
     "whisper-small-en": 850,    # whisper.cpp Metal
     "whisper-large-v3-turbo": 1700,  # whisper.cpp Metal
     "whisper-large-v3": 4000,   # whisper.cpp Metal — more efficient than CPU-only CTranslate2
+    "cohere-2b": 5000,          # cohere-venv worker, bf16 on MPS
+    "cohere-nano": 1500,        # cohere-venv worker, bf16 on MPS
 }
 
 # Overlap between chunks in seconds

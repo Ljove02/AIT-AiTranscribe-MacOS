@@ -8,7 +8,7 @@ A powerful macOS menu bar application for speech-to-text transcription, AI text 
 ![License](https://img.shields.io/badge/license-GPL--3.0-green)
 ![Swift](https://img.shields.io/badge/Swift-5.9+-orange)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue)
-![Version](https://img.shields.io/badge/version-0.3.0-purple)
+![Version](https://img.shields.io/badge/version-0.3.1-purple)
 ![Stars](https://img.shields.io/github/stars/Ljove02/AIT-AiTranscribe-MacOS)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/veljkospasic)
 
