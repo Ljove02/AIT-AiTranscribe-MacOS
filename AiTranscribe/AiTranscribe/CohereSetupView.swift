@@ -154,7 +154,7 @@ struct CohereSetupView: View {
                     bulletPoint("PyTorch with Apple Silicon GPU (MPS) support")
                     bulletPoint("Hugging Face Transformers with Cohere Transcribe 2")
                     bulletPoint("Audio libraries (soundfile, SciPy)")
-                    bulletPoint("Requires Apple Silicon and a native arm64 Python 3.11+")
+                    bulletPoint("Requires Apple Silicon and a native arm64 Python 3.12–3.15")
                 }
                 .padding(.leading, 8)
                 HStack(spacing: 4) {
@@ -219,7 +219,7 @@ struct CohereSetupView: View {
             } else {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Python 3.11+ not found").foregroundStyle(.red)
+                    Text("Python 3.12–3.15 not found").foregroundStyle(.red)
                     Link("Download from python.org", destination: URL(string: "https://www.python.org/downloads/")!)
                         .font(.caption)
                 }

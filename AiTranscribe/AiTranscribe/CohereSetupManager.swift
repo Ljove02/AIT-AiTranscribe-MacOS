@@ -24,7 +24,7 @@ enum CohereSetupError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .pythonNotFound:
-            return "Python 3.11 or newer is not installed. Please install it from python.org."
+            return "Python 3.12–3.15 is not installed. Install Python 3.12 or 3.13 from python.org, or run: brew install python@3.13"
         case .pythonArchitectureUnsupported(let found):
             return "The Cohere runtime requires Apple Silicon and a native arm64 Python. Found \(found)."
         case .setupScriptNotFound:
@@ -68,7 +68,8 @@ struct CohereSetupProgressEvent: Decodable {
 
 @MainActor
 class CohereSetupManager: ObservableObject {
-    static let minimumPythonMinor = 11
+    nonisolated static let minimumPythonMinor = 12
+    nonisolated static let maximumPythonMinor = 15
 
     @Published var isInstalling = false
     @Published var currentStep: CohereSetupStep = .idle
@@ -108,33 +109,70 @@ class CohereSetupManager: ObservableObject {
     // MARK: - Python discovery
 
     nonisolated func findPython() -> PythonInstallationInfo? {
-        let pythonPaths = [
-            "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
-            "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
-            "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
-            "/opt/homebrew/bin/python3.13",
-            "/opt/homebrew/bin/python3.12",
-            "/opt/homebrew/bin/python3.11",
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3",
-            "/usr/bin/python3",
-        ]
+        Self.findSupportedPython()
+    }
 
-        var fallback: PythonInstallationInfo?
-        for path in pythonPaths {
-            guard FileManager.default.fileExists(atPath: path),
-                  let info = Self.pythonInfo(at: path),
-                  Self.isPythonVersionOk(info.version) else {
+    /// Finds the best Python for the Cohere runtime.
+    ///
+    /// The pinned scipy/numpy/torch builds ship Apple Silicon wheels only for
+    /// Python 3.12 through 3.15, so anything outside that range would fall back
+    /// to source builds and fail. Scans python.org, Homebrew, /usr/local, pyenv
+    /// and uv installs, then prefers the versions we tested (3.12, 3.13) and a
+    /// native arm64 interpreter.
+    nonisolated static func findSupportedPython() -> PythonInstallationInfo? {
+        let candidates = pythonCandidatePaths()
+        var seen = Set<String>()
+        var found: [PythonInstallationInfo] = []
+        for path in candidates {
+            let resolved = (path as NSString).resolvingSymlinksInPath
+            guard FileManager.default.isExecutableFile(atPath: path),
+                  seen.insert(resolved).inserted,
+                  let info = pythonInfo(at: path),
+                  isPythonVersionOk(info.version) else {
                 continue
             }
-            if info.machine == "arm64" {
-                return info
-            }
-            if fallback == nil {
-                fallback = info
+            found.append(info)
+        }
+        return found.min { lhs, rhs in
+            let l = (lhs.machine == "arm64" ? 0 : 1, preferenceRank(lhs.version))
+            let r = (rhs.machine == "arm64" ? 0 : 1, preferenceRank(rhs.version))
+            return l < r
+        }
+    }
+
+    nonisolated private static func pythonCandidatePaths() -> [String] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var paths: [String] = []
+
+        func versionDirs(_ dir: String, child: String) {
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
+            for entry in entries.sorted() where entry != "Current" {
+                paths.append("\(dir)/\(entry)/\(child)")
             }
         }
-        return fallback
+
+        versionDirs("/Library/Frameworks/Python.framework/Versions", child: "bin/python3")
+        for minor in minimumPythonMinor...maximumPythonMinor {
+            paths.append("/opt/homebrew/bin/python3.\(minor)")
+            paths.append("/opt/homebrew/opt/python@3.\(minor)/bin/python3.\(minor)")
+            paths.append("/usr/local/bin/python3.\(minor)")
+        }
+        paths += ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"]
+        versionDirs("\(home)/.pyenv/versions", child: "bin/python3")
+        versionDirs("\(home)/.local/share/uv/python", child: "bin/python3")
+        paths.append("/usr/bin/python3")
+        return paths
+    }
+
+    /// Lower is better: tested versions first, then newer supported ones.
+    nonisolated private static func preferenceRank(_ version: String) -> Int {
+        let minor = version.split(separator: ".").compactMap { Int($0) }.dropFirst().first ?? 0
+        switch minor {
+        case 12: return 0
+        case 13: return 1
+        default: return 2 + abs(minor - 13)
+        }
     }
 
     nonisolated private static func pythonInfo(at pythonPath: String) -> PythonInstallationInfo? {
@@ -167,7 +205,9 @@ class CohereSetupManager: ObservableObject {
     nonisolated static func isPythonVersionOk(_ version: String) -> Bool {
         let components = version.split(separator: ".").compactMap { Int($0) }
         guard components.count >= 2 else { return false }
-        return components[0] == 3 && components[1] >= minimumPythonMinor
+        return components[0] == 3
+            && components[1] >= minimumPythonMinor
+            && components[1] <= maximumPythonMinor
     }
 
     // MARK: - Install log

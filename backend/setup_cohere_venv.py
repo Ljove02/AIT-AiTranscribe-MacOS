@@ -17,7 +17,9 @@ import sys
 import venv
 from pathlib import Path
 
-MIN_PYTHON = (3, 11)
+MIN_PYTHON = (3, 12)
+# scipy/numpy/torch pins ship arm64 wheels for 3.12-3.15 only
+MAX_PYTHON = (3, 15)
 
 
 def emit(step: str, progress: float, message: str, **extra):
@@ -147,8 +149,8 @@ def main():
 
     emit("checking_python", 0.0,
          f"Checking Python version... ({sys.version_info.major}.{sys.version_info.minor})")
-    if sys.version_info[:2] < MIN_PYTHON:
-        fail(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+ required for the Cohere runtime",
+    if not (MIN_PYTHON <= sys.version_info[:2] <= MAX_PYTHON):
+        fail(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}-{MAX_PYTHON[0]}.{MAX_PYTHON[1]} required for the Cohere runtime",
              f"Found Python {platform.python_version()}")
         sys.exit(1)
     if not check_environment():
